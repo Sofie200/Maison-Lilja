@@ -3,6 +3,7 @@ import "./Shop.css";
 import ProductCard from "../components/ProductCard";
 import Loader from "../components/ui/Loader";
 import ErrorMessage from "../components/ui/ErrorMessage";
+import Button from "../components/ui/Button";
 import { useProducts } from "../hooks/useProducts";
 import { useProductTypes } from "../hooks/useProductTypes";
 import SortSelect, { SORT_OPTIONS } from "../components/SortSelect";
@@ -17,7 +18,8 @@ export default function Shop() {
     const [inStockOnly, setInStockOnly] = useState(false);
 
     const { sortKey, reverse } = SORT_OPTIONS.find((o) => o.id === sortId);
-    const { products, loading, error } = useProducts(250, {
+    // 12 går jämnt ut i gridets 4, 3 och 2 kolumner
+    const { products, loading, loadingMore, error, hasNextPage, loadMore } = useProducts(12, {
         sortKey,
         reverse,
         inStockOnly,
@@ -29,7 +31,7 @@ export default function Shop() {
     }, [category]);
 
     if (loading) return <section className="section-center"><Loader /></section>;
-    if (error == false) return <section className="section-center"><ErrorMessage message={error} /></section>;
+    if (error && products.length === 0) return <section className="section-center"><ErrorMessage message={error} /></section>;
 
     return (
         <>
@@ -46,11 +48,25 @@ export default function Shop() {
                 </div>
 
                 <div className="product-grid">
-                    {products.map(p => {
-                        console.log(p);
-                        return <ProductCard key={p.id} product={p} />;
-                    })}
+                    {products.map((p) => (
+                        <ProductCard key={p.id} product={p} />
+                    ))}
                 </div>
+
+                {error && <ErrorMessage message={error} />}
+
+                {hasNextPage && (
+                    <div className="shop-load-more">
+                        <Button
+                            size="sm"
+                            icon="expand_more"
+                            loading={loadingMore}
+                            onClick={loadMore}
+                        >
+                            Ladda fler
+                        </Button>
+                    </div>
+                )}
 
             </section>
         </>

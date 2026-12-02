@@ -10,6 +10,12 @@
     font-size: 1rem;
 }
 
+.shop-load-more {
+    display: flex;
+    justify-content: center;
+    padding-top: var(--spacing-xl);
+}
+
 .shop-header{
     display: flex;
     justify-content: space-between;
