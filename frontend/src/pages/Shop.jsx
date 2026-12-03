@@ -23,6 +23,7 @@ export default function Shop() {
         sortKey,
         reverse,
         inStockOnly,
+        outOfStockLast: true,
         productType: category ?? undefined,
     });
 
