@@ -11,6 +11,7 @@ const PRODUCTS_QUERY = `
       nodes {
         id
         title
+        availableForSale
         images(first: 1) { nodes { url altText } }
         variants(first: 1) {
           nodes {
@@ -35,8 +36,7 @@ function buildQuery({ search, productType, tag, inStockOnly, minPrice, maxPrice,
 
     if (productType) parts.push(`product_type:"${productType}"`);
     if (tag) parts.push(`tag:"${tag}"`);
-    if (inStockOnly || available === true) parts.push("available_for_sale:true");
-    else if (available === false) parts.push("available_for_sale:false");
+    if (inStockOnly || available) parts.push("available_for_sale:true");
     if (minPrice != null) parts.push(`variants.price:>=${minPrice}`);
     if (maxPrice != null) parts.push(`variants.price:<=${maxPrice}`);
 
@@ -52,7 +52,7 @@ function mapProduct(product) {
 
     return {
         ...product,
-        inStock: variant?.availableForSale ?? false,
+        inStock: product.availableForSale ?? variant?.availableForSale ?? false,
         quantityAvailable: variant?.quantityAvailable ?? null,
         price,
         compareAtPrice,
@@ -103,8 +103,9 @@ export function useProducts(pageSize = 12, filters = {}) {
     const [error, setError] = useState(null);
 
     // Var nästa sida ska hämtas ifrån.
-    // phase: "all" = utan uppdelning, "in" = i lager, "out" = slutsålda
-    const [cursor, setCursor] = useState({ phase: "all", after: null, hasNextPage: false });
+    // phase: "all" = utan uppdelning, "in" = i lager (cursor i after),
+    // "out" = slutsålda (redan hämtade, väntar i queue)
+    const [cursor, setCursor] = useState({ phase: "all", after: null, queue: [], hasNextPage: false });
 
     // Räknas upp vid varje ny filtrering, så att svar från en gammal
     // filtrering (t.ex. en "ladda fler" som fortfarande pågår) ignoreras.
@@ -113,40 +114,64 @@ export function useProducts(pageSize = 12, filters = {}) {
     // Uppdelning behövs inte när bara produkter i lager visas
     const splitByStock = Boolean(outOfStockLast) && !inStockOnly;
 
-    const fetchPage = useCallback((phase, after, limit) => {
-        const available = phase === "in" ? true : phase === "out" ? false : undefined;
-        return fetchProductsPage({
-            limit,
-            after,
-            query: buildQuery({ search, productType, tag, inStockOnly, minPrice, maxPrice, available }),
-            sortKey: sortKey ?? (search?.trim() ? "RELEVANCE" : "BEST_SELLING"),
-            reverse: reverse ?? false,
-        });
-    }, [search, productType, tag, inStockOnly, minPrice, maxPrice, sortKey, reverse]);
+    const fetchPage = useCallback((phase, after, limit) => fetchProductsPage({
+        limit,
+        after,
+        query: buildQuery({
+            search, productType, tag, inStockOnly, minPrice, maxPrice,
+            available: phase === "in",
+        }),
+        sortKey: sortKey ?? (search?.trim() ? "RELEVANCE" : "BEST_SELLING"),
+        reverse: reverse ?? false,
+    }), [search, productType, tag, inStockOnly, minPrice, maxPrice, sortKey, reverse]);
+
+    // Filtret available_for_sale:false fungerar inte pålitligt. Därför hämtas alla
+    // produkter (250 åt gången, i vald sortering) och de som går att köpa
+    // sorteras bort här.
+    const fetchAllOutOfStock = useCallback(async () => {
+        const result = [];
+        let after = null;
+        do {
+            const page = await fetchPage("all", after, 250);
+            result.push(...page.products.filter((p) => !p.inStock));
+            after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+        } while (after);
+        return result;
+    }, [fetchPage]);
 
     // Hämtar nästa sida från given position. När produkterna i lager tar
     // slut fylls sidan på med slutsålda, så att varje sida blir full.
-    const fetchNext = useCallback(async ({ phase, after }) => {
-        const page = await fetchPage(phase, after, pageSize);
-        let result = page.products;
-        let next = { phase, after: page.pageInfo.endCursor, hasNextPage: page.pageInfo.hasNextPage };
-
-        if (phase === "in" && !page.pageInfo.hasNextPage) {
-            const remaining = pageSize - result.length;
-            // Är sidan redan full hämtas en slutsåld produkt bara för att
-            // se om knappen "Ladda fler" ska visas.
-            const out = await fetchPage("out", null, Math.max(remaining, 1));
-
-            if (remaining > 0) {
-                result = [...result, ...out.products];
-                next = { phase: "out", after: out.pageInfo.endCursor, hasNextPage: out.pageInfo.hasNextPage };
-            } else {
-                next = { phase: "out", after: null, hasNextPage: out.products.length > 0 };
-            }
+    const fetchNext = useCallback(async (pos) => {
+        if (pos.phase === "out") {
+            const rest = pos.queue.slice(pageSize);
+            return {
+                products: pos.queue.slice(0, pageSize),
+                next: { phase: "out", after: null, queue: rest, hasNextPage: rest.length > 0 },
+            };
         }
 
-        return { products: result, next };
-    }, [fetchPage, pageSize]);
+        const page = await fetchPage(pos.phase, pos.after, pageSize);
+
+        if (pos.phase === "in" && !page.pageInfo.hasNextPage) {
+            const queue = await fetchAllOutOfStock();
+            const remaining = pageSize - page.products.length;
+            const rest = queue.slice(remaining);
+            return {
+                products: [...page.products, ...queue.slice(0, remaining)],
+                next: { phase: "out", after: null, queue: rest, hasNextPage: rest.length > 0 },
+            };
+        }
+
+        return {
+            products: page.products,
+            next: {
+                phase: pos.phase,
+                after: page.pageInfo.endCursor,
+                queue: [],
+                hasNextPage: page.pageInfo.hasNextPage,
+            },
+        };
+    }, [fetchPage, fetchAllOutOfStock, pageSize]);
 
     // Första sidan – körs vid start och när filter ändras
     useEffect(() => {
@@ -158,7 +183,7 @@ export function useProducts(pageSize = 12, filters = {}) {
             setError(null);
 
             try {
-                const page = await fetchNext({ phase: splitByStock ? "in" : "all", after: null });
+                const page = await fetchNext({ phase: splitByStock ? "in" : "all", after: null, queue: [] });
                 if (id !== requestId.current) return;
                 setProducts(page.products);
                 setCursor(page.next);
@@ -183,7 +208,11 @@ export function useProducts(pageSize = 12, filters = {}) {
         try {
             const page = await fetchNext(cursor);
             if (id !== requestId.current) return;
-            setProducts((prev) => [...prev, ...page.products]);
+            // Skydd mot dubbletter om samma produkt skulle komma tillbaka
+            setProducts((prev) => {
+                const seen = new Set(prev.map((p) => p.id));
+                return [...prev, ...page.products.filter((p) => !seen.has(p.id))];
+            });
             setCursor(page.next);
         } catch (err) {
             console.error("❌ useProducts loadMore crashed:", err);
